@@ -244,7 +244,7 @@ class MainActivity : AppCompatActivity() {
             }
             @Suppress("DEPRECATION")
             override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
-                if (errorCode != WebViewClient.ERROR_ABORTED) showWebError(description ?: "تعذر تحميل الموقع")
+                showWebError(description ?: "تعذر تحميل الموقع")
             }
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
                 if (request?.isForMainFrame == true) showWebError(error?.description?.toString() ?: "تعذر تحميل الموقع")
@@ -270,7 +270,7 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) { fileCallback?.onReceiveValue(null); fileCallback = null; false }
             }
         }
-        webView.setDownloadListener(DownloadListener { url, _, _, _ ->
+        webView.setDownloadListener(DownloadListener { url, _, _, _, _ ->
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             catch (_: Exception) { Toast.makeText(this, "تعذر فتح رابط التنزيل", Toast.LENGTH_SHORT).show() }
         })
