@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId = "com.tedsr.app"
-        minSdk = 21
+        minSdk = 23
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.2"
+        versionCode = 9
+        versionName = "3.0"
     }
 
     buildTypes {
