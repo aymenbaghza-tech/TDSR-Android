@@ -125,7 +125,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(0xFFF4F6FA.toInt())
         }
         root.addView(TextView(this).apply {
-            text = "TDSR"; textSize = 28f; typeface = android.graphics.Typeface.DEFAULT_BOLD
+            text = "معهدك - مدرس"; textSize = 28f; typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(0xFF243B80.toInt()); gravity = Gravity.CENTER
         })
         root.addView(TextView(this).apply {
@@ -297,7 +297,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(4), dp(8), dp(4)); setBackgroundColor(0xFF243B80.toInt())
         }
         toolbar.addView(TextView(this).apply {
-            text = "TDSR • ${activePoint?.name.orEmpty()}"; textSize = 16f
+            text = "معهدك - مدرس • ${activePoint?.name.orEmpty()}"; textSize = 16f
             setTextColor(0xFFFFFFFF.toInt()); typeface = android.graphics.Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f); gravity = Gravity.CENTER_VERTICAL
         })
@@ -329,7 +329,7 @@ class MainActivity : AppCompatActivity() {
             setSupportMultipleWindows(false); cacheMode = WebSettings.LOAD_DEFAULT
             allowFileAccess = false; allowContentAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = "$userAgentString TDSRAndroidApp/2.0"
+            userAgentString = "$userAgentString MaahadakTeacher/2.2"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) safeBrowsingEnabled = true
         }
         CookieManager.getInstance().apply { setAcceptCookie(true); setAcceptThirdPartyCookies(webView, true) }
@@ -384,11 +384,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleNavigation(uri: Uri): Boolean {
-        val scheme = uri.scheme?.lowercase() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return true
         if (scheme == "http" || scheme == "https") {
             val host = uri.host?.lowercase().orEmpty()
-            val point = activePoint
-            if (point != null && (host == point.domain || host.endsWith(".${point.domain}") || host == point.ip)) return false
+            val allowedHost = activePoint?.domain?.lowercase().orEmpty()
+            if (allowedHost.isNotBlank() && host == allowedHost) return false
+            Toast.makeText(this, "تم منع فتح موقع خارج النطاق المعتمد.", Toast.LENGTH_SHORT).show()
+            return true
         }
         openExternal(uri)
         return true
