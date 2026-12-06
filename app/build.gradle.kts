@@ -11,8 +11,8 @@ android {
         applicationId = "com.tedsr.app"
         minSdk = 21
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.2"
+        versionCode = 8
+        versionName = "2.5"
     }
 
     buildTypes {

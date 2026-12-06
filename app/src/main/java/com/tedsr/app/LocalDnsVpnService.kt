@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.net.VpnService
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -28,13 +31,42 @@ class LocalDnsVpnService : VpnService() {
     }
 
     @Volatile private var running = false
+    @Volatile private var serviceActive = false
+    @Volatile private var desiredDomain: String = ""
+    @Volatile private var desiredIp: String = ""
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    private var restartInProgress = false
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!serviceActive) return
+            val descriptorValid = try { vpnInterface?.fileDescriptor?.valid() == true } catch (_: Exception) { false }
+            val workerAlive = worker?.isAlive == true
+            if (!restartInProgress && (!running || !workerAlive || !descriptorValid)) {
+                restartInProgress = true
+                recordDnsCount("watchdog_restarts")
+                val retry = Intent(this@LocalDnsVpnService, LocalDnsVpnService::class.java).apply {
+                    putExtra(EXTRA_DOMAIN, desiredDomain)
+                    putExtra(EXTRA_IP, desiredIp)
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(retry) else startService(retry)
+                } catch (_: Exception) {
+                    restartInProgress = false
+                }
+            }
+            watchdogHandler.postDelayed(this, 5000)
+        }
+    }
     private var vpnInterface: ParcelFileDescriptor? = null
     private var worker: Thread? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     @Volatile private var mappedDomain: String = ""
     @Volatile private var mappedIp: ByteArray = byteArrayOf()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            serviceActive = false
+            watchdogHandler.removeCallbacks(watchdog)
             stopTunnel()
             stopForeground(true)
             stopSelf()
@@ -51,33 +83,53 @@ class LocalDnsVpnService : VpnService() {
 
         mappedDomain = domain.trimEnd('.')
         mappedIp = ipBytes
-        getSharedPreferences("dns_diagnostics", MODE_PRIVATE).edit().clear().apply()
+        desiredDomain = mappedDomain
+        desiredIp = ip
+        serviceActive = true
+        restartInProgress = false
+        // Keep diagnostics across service restarts so intermittent failures remain observable.
         startForeground(NOTIFICATION_ID, createNotification())
 
-        if (vpnInterface == null) {
-            val established = Builder()
-                .setSession("معهدك - مدرس - اتصال محلي")
-                .setMtu(1500)
-                .addAddress(PHONE_IP, 30)
-                .addDnsServer(DNS_IP)
-                .addRoute(DNS_IP, 32)
-                .establish()
-
-            if (established == null) {
-                sendBroadcast(Intent(ACTION_READY).setPackage(packageName).putExtra("success", false))
-                stopSelf(startId)
-                return START_NOT_STICKY
-            }
-
-            vpnInterface = established
-            running = true
-            worker = Thread({ processDnsPackets(established) }, "TDSR-DNS-Worker").apply {
-                isDaemon = true
-                start()
-            }
+        // A non-null VPN descriptor is not enough: its packet worker must still be alive.
+        if (vpnInterface != null && running && worker?.isAlive == true) {
+            sendReady(true)
+            return START_NOT_STICKY
         }
 
-        sendBroadcast(Intent(ACTION_READY).setPackage(packageName).putExtra("success", true))
+        stopTunnel()
+        val established = Builder()
+            .setSession("معهدك - مدرس - اتصال محلي")
+            .setMtu(1500)
+            .addAddress(PHONE_IP, 30)
+            .addDnsServer(DNS_IP)
+            .addRoute(DNS_IP, 32)
+            .addRoute("224.0.0.251", 32)
+            .establish()
+
+        if (established == null) {
+            sendReady(false)
+            watchdogHandler.removeCallbacks(watchdog)
+            watchdogHandler.postDelayed(watchdog, 5000)
+            return START_NOT_STICKY
+        }
+
+        vpnInterface = established
+        try {
+            val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+            multicastLock = wifi.createMulticastLock("TDSR-mDNS").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) { }
+
+        running = true
+        val packetWorker = Thread({ processDnsPackets(established) }, "TDSR-DNS-Worker").apply {
+            isDaemon = true
+        }
+        worker = packetWorker
+        packetWorker.start()
+        watchdogHandler.removeCallbacks(watchdog)
+        watchdogHandler.postDelayed(watchdog, 5000)
         return START_NOT_STICKY
     }
 
@@ -107,24 +159,43 @@ class LocalDnsVpnService : VpnService() {
     }
 
     private fun processDnsPackets(pfd: ParcelFileDescriptor) {
-        val input = FileInputStream(pfd.fileDescriptor)
-        val output = FileOutputStream(pfd.fileDescriptor)
-        val buffer = ByteArray(32767)
+        try {
+            val input = FileInputStream(pfd.fileDescriptor)
+            val output = FileOutputStream(pfd.fileDescriptor)
+            // Announce readiness only after the packet streams have been opened.
+            sendReady(true)
+            val buffer = ByteArray(32767)
 
-        while (running) {
-            try {
+            while (running) {
                 val length = input.read(buffer)
-                if (length <= 0) continue
+                if (length < 0) throw IllegalStateException("VPN packet stream closed")
+                if (length == 0) continue
                 val packet = buffer.copyOf(length)
                 recordTcpDnsAttempt(packet)
                 val response = handleIpv4UdpDns(packet) ?: continue
                 output.write(response)
-            } catch (_: Exception) {
-                if (running) {
-                    // The tunnel may have been closed while the worker was reading.
-                }
+            }
+        } catch (e: Exception) {
+            if (running) {
+                recordDnsCount("worker_errors")
+                sendReady(false)
+                running = false
+                try { vpnInterface?.close() } catch (_: Exception) { }
+                vpnInterface = null
+                try { multicastLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
+                multicastLock = null
+                // Keep the foreground service alive; the watchdog recreates the VPN tunnel.
+                watchdogHandler.postDelayed(watchdog, 1500)
             }
         }
+    }
+
+    private fun sendReady(success: Boolean) {
+        sendBroadcast(
+            Intent(ACTION_READY).setPackage(packageName)
+                .putExtra("success", success)
+                .putExtra("worker_alive", worker?.isAlive == true)
+        )
     }
 
     private fun handleIpv4UdpDns(packet: ByteArray): ByteArray? {
@@ -139,8 +210,9 @@ class LocalDnsVpnService : VpnService() {
         val udpOffset = ipHeaderLength
         val sourcePort = readU16(packet, udpOffset)
         val destinationPort = readU16(packet, udpOffset + 2)
-        if (destinationPort != 53) return null
-        recordDnsCount("udp53")
+        if (destinationPort != 53 && destinationPort != 5353) return null
+        val isMdns = destinationPort == 5353
+        recordDnsCount(if (isMdns) "mdns_queries" else "udp53")
         val udpLength = readU16(packet, udpOffset + 4)
         val dnsOffset = udpOffset + 8
         val dnsLength = minOf(udpLength - 8, totalLength - dnsOffset)
@@ -159,18 +231,22 @@ class LocalDnsVpnService : VpnService() {
         val isMappedName = question.first == mappedDomain ||
             question.first.endsWith("." + mappedDomain)
 
+        if (isMdns) getSharedPreferences("dns_diagnostics", MODE_PRIVATE).edit()
+            .putString("last_mdns_query", question.first).apply()
+        if (isMdns && !isMappedName) return null
         val responseDns = if (isMappedName) {
-            recordDnsCount("matched")
-            buildLocalDnsResponse(query, question.second, mappedIp)
+            recordDnsCount(if (isMdns) "mdns_matched" else "matched")
+            if (isMdns) buildMdnsResponse(query, question.second, mappedIp)
+            else buildLocalDnsResponse(query, question.second, mappedIp)
         } else {
             recordDnsCount("forwarded")
             forwardDns(query) ?: buildServFail(query)
         }
 
-        recordDnsCount("responses")
+        recordDnsCount(if (isMdns) "mdns_responses" else "responses")
         val sourceAddress = byteArrayOf(10, 77, 0, 2)
         val destinationAddress = packet.copyOfRange(12, 16)
-        return buildIpv4UdpPacket(sourceAddress, destinationAddress, 53, sourcePort, responseDns)
+        return buildIpv4UdpPacket(sourceAddress, destinationAddress, if (isMdns) 5353 else 53, sourcePort, responseDns)
     }
 
     private fun recordDnsCount(key: String) {
@@ -222,6 +298,26 @@ class LocalDnsVpnService : VpnService() {
             writeU16(result, p, 1); p += 2
             writeU16(result, p, 1); p += 2
             result[p++] = 0; result[p++] = 0; result[p++] = 0; result[p++] = 60
+            writeU16(result, p, 4); p += 2
+            ip.copyInto(result, p)
+        }
+        return result
+    }
+
+    private fun buildMdnsResponse(query: ByteArray, type: Int, ip: ByteArray): ByteArray {
+        val questionEnd = findQuestionEnd(query)
+        val answerCount = if (type == 1) 1 else 0
+        val result = ByteArray(questionEnd + 4 + if (answerCount == 1) 16 else 0)
+        query.copyInto(result, 0, 0, questionEnd + 4)
+        result[2] = 0x84.toByte(); result[3] = 0
+        writeU16(result, 4, 1); writeU16(result, 6, answerCount)
+        writeU16(result, 8, 0); writeU16(result, 10, 0)
+        if (answerCount == 1) {
+            var p = questionEnd + 4
+            result[p++] = 0xC0.toByte(); result[p++] = 0x0C.toByte()
+            writeU16(result, p, 1); p += 2
+            writeU16(result, p, 0x8001); p += 2
+            result[p++] = 0; result[p++] = 0; result[p++] = 0; result[p++] = 120
             writeU16(result, p, 4); p += 2
             ip.copyInto(result, p)
         }
@@ -330,11 +426,15 @@ class LocalDnsVpnService : VpnService() {
         running = false
         try { vpnInterface?.close() } catch (_: Exception) {}
         vpnInterface = null
+        try { multicastLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
+        multicastLock = null
         worker?.interrupt()
         worker = null
     }
 
     override fun onRevoke() {
+        serviceActive = false
+        watchdogHandler.removeCallbacks(watchdog)
         stopTunnel()
         stopForeground(true)
         stopSelf()
@@ -342,6 +442,8 @@ class LocalDnsVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        serviceActive = false
+        watchdogHandler.removeCallbacks(watchdog)
         stopTunnel()
         stopForeground(true)
         super.onDestroy()
