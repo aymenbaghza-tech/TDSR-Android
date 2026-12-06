@@ -460,8 +460,14 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun showLoadError(message: String = "تعذر تحميل الموقع. تحقق من اتصال الهاتف بشبكة الخادم وصحة عنوان IP، ثم اضغط تحديث.") {
-        runOnUiThread { progressBar.visibility = View.GONE; statusText.text = message; statusText.visibility = View.VISIBLE }
+    private fun showLoadError(message: String = "تعذر تحميل الموقع. تحقق من اتصال الهاتف بشبكة الخادم ثم اضغط تحديث.") {
+        val dns = getSharedPreferences("dns_diagnostics", MODE_PRIVATE)
+        val details = "تشخيص DNS: UDP=${dns.getInt("udp53", 0)}، TCP=${dns.getInt("tcp53", 0)}، مطابق=${dns.getInt("matched", 0)}، ردود=${dns.getInt("responses", 0)}، آخر اسم=${dns.getString("last_query", "لم يصل استعلام")}"
+        runOnUiThread {
+            progressBar.visibility = View.GONE
+            statusText.text = "$message\n\n$details"
+            statusText.visibility = View.VISIBLE
+        }
     }
 
     private fun startDownload(info: DownloadInfo) {
