@@ -55,7 +55,7 @@ class LocalDnsVpnService : VpnService() {
 
         if (vpnInterface == null) {
             val established = Builder()
-                .setSession("TDSR - Local DNS")
+                .setSession("معهدك - مدرس - اتصال محلي")
                 .setMtu(1500)
                 .addAddress(PHONE_IP, 30)
                 .addDnsServer(DNS_IP)
@@ -84,13 +84,13 @@ class LocalDnsVpnService : VpnService() {
         val manager = getSystemService(android.content.Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "TDSR local connection", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "اتصال معهدك - مدرس", NotificationManager.IMPORTANCE_LOW)
             )
         }
         return if (Build.VERSION.SDK_INT >= 26) {
             Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_warning)
-                .setContentTitle("TDSR")
+                .setContentTitle("معهدك - مدرس")
                 .setContentText("الاتصال المحلي مفعّل")
                 .setOngoing(true)
                 .build()
