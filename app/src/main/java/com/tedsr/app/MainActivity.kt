@@ -205,7 +205,7 @@ class MainActivity : AppCompatActivity() {
                 val siteUrl = url.text.toString().trim()
                 val uri = Uri.parse(siteUrl)
                 if (pointName.isBlank() || !isValidIpv4(serverIp) || !isValidDomain(host) ||
-                    (uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrBlank()) {
+                    (uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrBlank() || !uri.host.equals(host, ignoreCase = true)) {
                     Toast.makeText(this, "تحقق من الاسم وعنوان IP واسم النطاق ورابط الموقع.", Toast.LENGTH_LONG).show()
                     return@setOnClickListener
                 }
@@ -411,7 +411,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         try { unregisterReceiver(vpnReadyReceiver) } catch (_: Exception) {}
         if (isFinishing) {
-            try { stopService(Intent(this, LocalDnsVpnService::class.java).setAction(LocalDnsVpnService.ACTION_STOP)) } catch (_: Exception) {}
+            try { startService(Intent(this, LocalDnsVpnService::class.java).setAction(LocalDnsVpnService.ACTION_STOP)) } catch (_: Exception) {}
         }
         if (::webView.isInitialized) {
             webView.stopLoading(); webView.webChromeClient = null; webView.webViewClient = WebViewClient()
