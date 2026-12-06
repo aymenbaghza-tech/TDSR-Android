@@ -343,6 +343,7 @@ class MainActivity : AppCompatActivity() {
             sideMenu.addView(item, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(9) })
         }
         addMenuItem("نقاط الاتصال") {
+            websiteShown = false
             webView.stopLoading()
             showPointsScreen()
         }
@@ -519,7 +520,10 @@ class MainActivity : AppCompatActivity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else showPointsScreen()
+        if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else {
+            websiteShown = false
+            showPointsScreen()
+        }
     }
 
     override fun onResume() {
