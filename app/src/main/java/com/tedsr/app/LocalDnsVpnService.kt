@@ -53,38 +53,45 @@ class LocalDnsVpnService : VpnService() {
 
         mappedDomain = domain.trimEnd('.')
         mappedIp = ipBytes
-        getSharedPreferences("dns_diagnostics", MODE_PRIVATE).edit().clear().apply()
+        // Keep diagnostics across service restarts so intermittent failures remain observable.
         startForeground(NOTIFICATION_ID, createNotification())
 
-        if (vpnInterface == null) {
-            val established = Builder()
-                .setSession("معهدك - مدرس - اتصال محلي")
-                .setMtu(1500)
-                .addAddress(PHONE_IP, 30)
-                .addDnsServer(DNS_IP)
-                .addRoute(DNS_IP, 32)
-                .addRoute("224.0.0.251", 32)
-                .establish()
-
-            if (established == null) {
-                sendBroadcast(Intent(ACTION_READY).setPackage(packageName).putExtra("success", false))
-                stopSelf(startId)
-                return START_NOT_STICKY
-            }
-
-            vpnInterface = established
-            try {
-                val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-                multicastLock = wifi.createMulticastLock("TDSR-mDNS").apply { setReferenceCounted(false); acquire() }
-            } catch (_: Exception) {}
-            running = true
-            worker = Thread({ processDnsPackets(established) }, "TDSR-DNS-Worker").apply {
-                isDaemon = true
-                start()
-            }
+        // A non-null VPN descriptor is not enough: its packet worker must still be alive.
+        if (vpnInterface != null && running && worker?.isAlive == true) {
+            sendReady(true)
+            return START_NOT_STICKY
         }
 
-        sendBroadcast(Intent(ACTION_READY).setPackage(packageName).putExtra("success", true))
+        stopTunnel()
+        val established = Builder()
+            .setSession("معهدك - مدرس - اتصال محلي")
+            .setMtu(1500)
+            .addAddress(PHONE_IP, 30)
+            .addDnsServer(DNS_IP)
+            .addRoute(DNS_IP, 32)
+            .addRoute("224.0.0.251", 32)
+            .establish()
+
+        if (established == null) {
+            sendReady(false)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
+        vpnInterface = established
+        try {
+            val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+            multicastLock = wifi.createMulticastLock("TDSR-mDNS").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) { }
+
+        running = true
+        worker = Thread({ processDnsPackets(established) }, "TDSR-DNS-Worker").apply {
+            isDaemon = true
+            start()
+        }
         return START_NOT_STICKY
     }
 
@@ -114,24 +121,42 @@ class LocalDnsVpnService : VpnService() {
     }
 
     private fun processDnsPackets(pfd: ParcelFileDescriptor) {
-        val input = FileInputStream(pfd.fileDescriptor)
-        val output = FileOutputStream(pfd.fileDescriptor)
-        val buffer = ByteArray(32767)
+        try {
+            val input = FileInputStream(pfd.fileDescriptor)
+            val output = FileOutputStream(pfd.fileDescriptor)
+            // Announce readiness only after the packet streams have been opened.
+            sendReady(true)
+            val buffer = ByteArray(32767)
 
-        while (running) {
-            try {
+            while (running) {
                 val length = input.read(buffer)
-                if (length <= 0) continue
+                if (length < 0) throw IllegalStateException("VPN packet stream closed")
+                if (length == 0) continue
                 val packet = buffer.copyOf(length)
                 recordTcpDnsAttempt(packet)
                 val response = handleIpv4UdpDns(packet) ?: continue
                 output.write(response)
-            } catch (_: Exception) {
-                if (running) {
-                    // The tunnel may have been closed while the worker was reading.
-                }
+            }
+        } catch (e: Exception) {
+            if (running) {
+                recordDnsCount("worker_errors")
+                sendReady(false)
+                running = false
+                try { vpnInterface?.close() } catch (_: Exception) { }
+                vpnInterface = null
+                try { multicastLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
+                multicastLock = null
+                stopSelf()
             }
         }
+    }
+
+    private fun sendReady(success: Boolean) {
+        sendBroadcast(
+            Intent(ACTION_READY).setPackage(packageName)
+                .putExtra("success", success)
+                .putExtra("worker_alive", worker?.isAlive == true)
+        )
     }
 
     private fun handleIpv4UdpDns(packet: ByteArray): ByteArray? {
