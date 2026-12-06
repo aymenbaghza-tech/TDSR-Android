@@ -24,7 +24,6 @@ class LocalDnsVpnService : VpnService() {
         private const val CHANNEL_ID = "tdsr_local_dns"
         private const val NOTIFICATION_ID = 4107
         private const val DNS_IP = "10.77.0.2"
-        private const val MDNS_IP = "224.0.0.251"
         private const val PHONE_IP = "10.77.0.1"
     }
 
@@ -52,6 +51,7 @@ class LocalDnsVpnService : VpnService() {
 
         mappedDomain = domain.trimEnd('.')
         mappedIp = ipBytes
+        getSharedPreferences("dns_diagnostics", MODE_PRIVATE).edit().clear().apply()
         startForeground(NOTIFICATION_ID, createNotification())
 
         if (vpnInterface == null) {
@@ -61,8 +61,6 @@ class LocalDnsVpnService : VpnService() {
                 .addAddress(PHONE_IP, 30)
                 .addDnsServer(DNS_IP)
                 .addRoute(DNS_IP, 32)
-                // Capture IPv4 mDNS queries for the reserved .local namespace.
-                .addRoute(MDNS_IP, 32)
                 .establish()
 
             if (established == null) {
@@ -118,6 +116,7 @@ class LocalDnsVpnService : VpnService() {
                 val length = input.read(buffer)
                 if (length <= 0) continue
                 val packet = buffer.copyOf(length)
+                recordTcpDnsAttempt(packet)
                 val response = handleIpv4UdpDns(packet) ?: continue
                 output.write(response)
             } catch (_: Exception) {
@@ -140,37 +139,51 @@ class LocalDnsVpnService : VpnService() {
         val udpOffset = ipHeaderLength
         val sourcePort = readU16(packet, udpOffset)
         val destinationPort = readU16(packet, udpOffset + 2)
-        if (destinationPort != 53 && destinationPort != 5353) return null
-        val isMdns = destinationPort == 5353
+        if (destinationPort != 53) return null
+        recordDnsCount("udp53")
         val udpLength = readU16(packet, udpOffset + 4)
         val dnsOffset = udpOffset + 8
         val dnsLength = minOf(udpLength - 8, totalLength - dnsOffset)
-        if (dnsLength < 17) return null
+        if (dnsLength < 17) {
+            recordDnsCount("malformed")
+            return null
+        }
 
         val query = packet.copyOfRange(dnsOffset, dnsOffset + dnsLength)
-        val question = parseQuestion(query) ?: return null
+        val question = parseQuestion(query) ?: run {
+            recordDnsCount("parse_error")
+            return null
+        }
+        getSharedPreferences("dns_diagnostics", MODE_PRIVATE).edit()
+            .putString("last_query", question.first).apply()
         val isMappedName = question.first == mappedDomain ||
             question.first.endsWith("." + mappedDomain)
-        if (isMdns && !isMappedName) return null
 
         val responseDns = if (isMappedName) {
-            if (isMdns) buildMdnsResponse(query, question.second, mappedIp)
-            else buildLocalDnsResponse(query, question.second, mappedIp)
+            recordDnsCount("matched")
+            buildLocalDnsResponse(query, question.second, mappedIp)
         } else {
+            recordDnsCount("forwarded")
             forwardDns(query) ?: buildServFail(query)
         }
 
+        recordDnsCount("responses")
         val sourceAddress = byteArrayOf(10, 77, 0, 2)
-        val originalSource = packet.copyOfRange(12, 16)
-        val questionEnd = findQuestionEnd(query)
-        val questionClass = if (questionEnd + 4 <= query.size) readU16(query, questionEnd + 2) else 1
-        val wantsUnicastMdns = isMdns && (questionClass and 0x8000) != 0
-        val destinationAddress = if (isMdns && !wantsUnicastMdns) {
-            byteArrayOf(224.toByte(), 0, 0, 251.toByte())
-        } else originalSource
-        val replyPort = if (isMdns) 5353 else 53
-        val targetPort = if (isMdns && !wantsUnicastMdns) 5353 else sourcePort
-        return buildIpv4UdpPacket(sourceAddress, destinationAddress, replyPort, targetPort, responseDns)
+        val destinationAddress = packet.copyOfRange(12, 16)
+        return buildIpv4UdpPacket(sourceAddress, destinationAddress, 53, sourcePort, responseDns)
+    }
+
+    private fun recordDnsCount(key: String) {
+        val prefs = getSharedPreferences("dns_diagnostics", MODE_PRIVATE)
+        prefs.edit().putInt(key, prefs.getInt(key, 0) + 1).apply()
+    }
+
+    private fun recordTcpDnsAttempt(packet: ByteArray) {
+        if (packet.size < 40 || ((packet[0].toInt() ushr 4) and 0x0F) != 4) return
+        val headerLength = (packet[0].toInt() and 0x0F) * 4
+        if (headerLength < 20 || packet.size < headerLength + 4) return
+        if ((packet[9].toInt() and 0xFF) != 6) return
+        if (readU16(packet, headerLength + 2) == 53) recordDnsCount("tcp53")
     }
 
     private fun parseQuestion(dns: ByteArray): Pair<String, Int>? {
@@ -188,33 +201,6 @@ class LocalDnsVpnService : VpnService() {
         if (offset + 4 > dns.size) return null
         val type = readU16(dns, offset)
         return Pair(labels.joinToString("."), type)
-    }
-
-    private fun buildMdnsResponse(query: ByteArray, type: Int, ip: ByteArray): ByteArray {
-        val questionEnd = findQuestionEnd(query)
-        val hasAAnswer = type == 1
-        val answerLength = if (hasAAnswer) 16 else 0
-        val result = ByteArray(questionEnd + 4 + answerLength)
-        query.copyInto(result, 0, 0, questionEnd + 4)
-        result[0] = 0
-        result[1] = 0
-        result[2] = 0x84.toByte()
-        result[3] = 0
-        writeU16(result, 4, 1)
-        writeU16(result, 6, if (hasAAnswer) 1 else 0)
-        writeU16(result, 8, 0)
-        writeU16(result, 10, 0)
-        if (hasAAnswer) {
-            var p = questionEnd + 4
-            result[p++] = 0xC0.toByte()
-            result[p++] = 0x0C
-            writeU16(result, p, 1); p += 2
-            writeU16(result, p, 1); p += 2
-            result[p++] = 0; result[p++] = 0; result[p++] = 0; result[p++] = 120
-            writeU16(result, p, 4); p += 2
-            ip.copyInto(result, p)
-        }
-        return result
     }
 
     private fun buildLocalDnsResponse(query: ByteArray, type: Int, ip: ByteArray): ByteArray {
