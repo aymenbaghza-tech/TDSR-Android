@@ -397,7 +397,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun encryptLogin(username: String, password: String): Boolean {
         return try {
-            val json = JSONObject().put("username", username).put("password", password).toString().toByteArray(Charsets.UTF_8)
+            val json = JSONObject().put("username", username).put("password", password).put("site", currentUrl).toString().toByteArray(Charsets.UTF_8)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, getLoginKey())
             val packed = cipher.iv + cipher.doFinal(json)
@@ -418,6 +418,7 @@ class MainActivity : AppCompatActivity() {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, getLoginKey(), GCMParameterSpec(128, iv))
             val json = JSONObject(String(cipher.doFinal(encrypted), Charsets.UTF_8))
+            if (json.optString("site") != currentUrl) return null
             Pair(json.getString("username"), json.getString("password"))
         } catch (_: Exception) { null }
     }
