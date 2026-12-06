@@ -409,13 +409,13 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
                 if (errorCode == WebViewClient.ERROR_HOST_LOOKUP) {
-                    showLoadError("تعذر العثور على النطاق tedsr.local. لم يصل استعلام mDNS إلى خدمة الاتصال داخل التطبيق أو لم تتم إعادته بشكل صحيح.")
+                    showLoadError("تعذر الوصول إلى اسم الموقع. افحص إحصاءات DNS وmDNS أدناه ثم تحقق من اتصال الهاتف بالشبكة.")
                 } else showLoadError()
             }
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request == null || request.isForMainFrame) {
                     if (error?.errorCode == WebViewClient.ERROR_HOST_LOOKUP) {
-                        showLoadError("تعذر العثور على النطاق tedsr.local. تحقق من اتصال الهاتف بشبكة الخادم ومن خدمة mDNS.")
+                        showLoadError("تعذر الوصول إلى اسم الموقع. افحص إحصاءات DNS وmDNS أدناه ثم تحقق من اتصال الهاتف بالشبكة.")
                     } else showLoadError()
                 }
             }
@@ -462,7 +462,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLoadError(message: String = "تعذر تحميل الموقع. تحقق من اتصال الهاتف بشبكة الخادم ثم اضغط تحديث.") {
         val dns = getSharedPreferences("dns_diagnostics", MODE_PRIVATE)
-        val details = "تشخيص DNS: UDP=${dns.getInt("udp53", 0)}، TCP=${dns.getInt("tcp53", 0)}، مطابق=${dns.getInt("matched", 0)}، ردود=${dns.getInt("responses", 0)}، آخر اسم=${dns.getString("last_query", "لم يصل استعلام")}"
+        val details = "تشخيص DNS: UDP/53=${dns.getInt("udp53", 0)}، TCP/53=${dns.getInt("tcp53", 0)}، مطابق=${dns.getInt("matched", 0)}، ردود=${dns.getInt("responses", 0)}\\nتشخيص mDNS: UDP/5353=${dns.getInt("mdns_queries", 0)}، مطابق=${dns.getInt("mdns_matched", 0)}، ردود=${dns.getInt("mdns_responses", 0)}، آخر اسم=${dns.getString("last_mdns_query", "لم يصل استعلام mDNS")}\\nآخر استعلام DNS عادي=${dns.getString("last_query", "لم يصل استعلام")}"
         runOnUiThread {
             progressBar.visibility = View.GONE
             statusText.text = "$message\n\n$details"

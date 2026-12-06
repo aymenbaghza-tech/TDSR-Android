@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - main
+      - fix/local-mdns-resolution
 
 jobs:
   build:
