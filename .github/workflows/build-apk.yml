@@ -8,6 +8,7 @@ on:
       - main
       - fix/local-mdns-resolution
       - fix/vpn-lifecycle-stability
+      - fix/vpn-runtime-watchdog
 
 jobs:
   build:
