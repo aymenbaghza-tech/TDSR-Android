@@ -34,6 +34,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.drawerlayout.widget.DrawerLayout
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -301,13 +302,66 @@ class MainActivity : AppCompatActivity() {
             setTextColor(0xFFFFFFFF.toInt()); typeface = android.graphics.Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f); gravity = Gravity.CENTER_VERTICAL
         })
-        toolbar.addView(Button(this).apply {
-            text = "النقاط"; isAllCaps = false
-            setOnClickListener { webView.stopLoading(); showPointsScreen() }
+        val drawer = DrawerLayout(this)
+        val sideMenu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(24), dp(18), dp(18))
+            setBackgroundColor(0xFFFFFFFF.toInt())
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        sideMenu.addView(TextView(this).apply {
+            text = "معهدك - مدرس"
+            textSize = 22f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(0xFF243B80.toInt())
+            setPadding(dp(4), dp(8), dp(4), dp(4))
         })
+        sideMenu.addView(TextView(this).apply {
+            text = activePoint?.name.orEmpty()
+            textSize = 13f
+            setTextColor(0xFF64748B.toInt())
+            setPadding(dp(4), 0, dp(4), dp(22))
+        })
+        fun addMenuItem(label: String, action: () -> Unit) {
+            val item = Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 15f
+                gravity = Gravity.CENTER_VERTICAL or Gravity.RIGHT
+                setTextColor(0xFF243B80.toInt())
+                setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFFEFF3FA.toInt()))
+                setOnClickListener {
+                    drawer.closeDrawer(sideMenu)
+                    action()
+                }
+            }
+            sideMenu.addView(item, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(9) })
+        }
+        addMenuItem("نقاط الاتصال") {
+            webView.stopLoading()
+            showPointsScreen()
+        }
+        addMenuItem("تحديث الصفحة") {
+            statusText.visibility = View.GONE
+            webView.reload()
+        }
+        addMenuItem("رجوع للصفحة السابقة") {
+            if (webView.canGoBack()) webView.goBack()
+            else Toast.makeText(this, "لا توجد صفحة سابقة", Toast.LENGTH_SHORT).show()
+        }
+        addMenuItem("إغلاق التطبيق") { finish() }
+        sideMenu.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+        sideMenu.addView(TextView(this).apply {
+            text = "بوابة المعهد التعليمية"
+            textSize = 11f
+            setTextColor(0xFF94A3B8.toInt())
+            gravity = Gravity.CENTER
+        })
+
         toolbar.addView(Button(this).apply {
-            text = "تحديث"; isAllCaps = false
-            setOnClickListener { statusText.visibility = View.GONE; webView.reload() }
+            text = "☰ القائمة"
+            isAllCaps = false
+            setOnClickListener { drawer.openDrawer(sideMenu) }
         })
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; visibility = View.GONE }
         statusText = TextView(this).apply {
@@ -318,7 +372,9 @@ class MainActivity : AppCompatActivity() {
         root.addView(progressBar, LinearLayout.LayoutParams(-1, dp(3)))
         root.addView(statusText)
         root.addView(webView)
-        setContentView(root)
+        drawer.addView(root, DrawerLayout.LayoutParams(-1, -1))
+        drawer.addView(sideMenu, DrawerLayout.LayoutParams(dp(290), -1, Gravity.END))
+        setContentView(drawer)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -351,9 +407,17 @@ class MainActivity : AppCompatActivity() {
                 progressBar.visibility = View.GONE; CookieManager.getInstance().flush()
             }
             @Suppress("DEPRECATION")
-            override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) { showLoadError() }
+            override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
+                if (errorCode == WebViewClient.ERROR_HOST_LOOKUP) {
+                    showLoadError("تعذر العثور على النطاق tedsr.local. لم يصل استعلام mDNS إلى خدمة الاتصال داخل التطبيق أو لم تتم إعادته بشكل صحيح.")
+                } else showLoadError()
+            }
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                if (request == null || request.isForMainFrame) showLoadError()
+                if (request == null || request.isForMainFrame) {
+                    if (error?.errorCode == WebViewClient.ERROR_HOST_LOOKUP) {
+                        showLoadError("تعذر العثور على النطاق tedsr.local. تحقق من اتصال الهاتف بشبكة الخادم ومن خدمة mDNS.")
+                    } else showLoadError()
+                }
             }
             override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: android.webkit.WebResourceResponse?) {
                 if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400)
