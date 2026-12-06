@@ -60,7 +60,11 @@ class MainActivity : AppCompatActivity() {
     private val vpnReadyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.getBooleanExtra("success", false) == true) {
-                activePoint?.let { showWebsite(it) }
+                val point = activePoint
+                if (point != null) {
+                    if (websiteShown && ::webView.isInitialized) webView.reload()
+                    else showWebsite(point)
+                }
             } else {
                 websiteShown = false
                 Toast.makeText(this@MainActivity, "تعذر تجهيز اتصال DNS المحلي. تحقق من اتصال الهاتف بالشبكة ثم أعد المحاولة.", Toast.LENGTH_LONG).show()
