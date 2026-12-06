@@ -81,7 +81,7 @@ class LocalDnsVpnService : VpnService() {
     }
 
     private fun createNotification(): Notification {
-        val manager = getSystemService(NotificationManager::class.java)
+        val manager = getSystemService(android.content.Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "TDSR local connection", NotificationManager.IMPORTANCE_LOW)
