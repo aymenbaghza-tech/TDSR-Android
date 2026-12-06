@@ -61,9 +61,8 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.getBooleanExtra("success", false) == true) {
                 val point = activePoint
-                if (point != null) {
-                    if (websiteShown && ::webView.isInitialized) webView.reload()
-                    else showWebsite(point)
+                if (point != null && !websiteShown) {
+                    showWebsite(point)
                 }
             } else {
                 websiteShown = false
