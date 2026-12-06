@@ -42,6 +42,7 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS = "tdsr_points"
         private const val PROFILES_KEY = "profiles"
         private const val STORAGE_PERMISSION_REQUEST = 4102
+        private const val POINTS_PASSWORD = "ay123++123"
     }
 
     private data class SitePoint(val name: String, val ip: String, val domain: String, val url: String)
@@ -143,7 +144,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             points.forEach { point ->
                 val button = Button(this).apply {
-                    text = "${point.name}\n${point.domain}  •  ${point.ip}"
+                    text = point.name
                     isAllCaps = false
                     setOnClickListener { requestLocalConnection(point) }
                     setOnLongClickListener { showPointOptions(point); true }
@@ -154,7 +155,7 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(Button(this).apply {
             text = if (points.isEmpty()) "إعداد نقطة الاتصال الأولى" else "إضافة نقطة اتصال جديدة"
-            isAllCaps = false; setOnClickListener { showPointEditor(null) }
+            isAllCaps = false; setOnClickListener { requirePointsPassword { showPointEditor(null) } }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
         root.addView(TextView(this).apply {
@@ -169,7 +170,43 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun requirePointsPassword(onAuthorized: () -> Unit) {
+        val passwordField = EditText(this).apply {
+            hint = "كلمة المرور"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(passwordField)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("التحقق من كلمة المرور")
+            .setMessage("أدخل كلمة المرور للسماح بإدارة نقاط الاتصال.")
+            .setView(container)
+            .setNegativeButton("إلغاء", null)
+            .setPositiveButton("متابعة", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (passwordField.text.toString() == POINTS_PASSWORD) {
+                    dialog.dismiss()
+                    onAuthorized()
+                } else {
+                    passwordField.error = "كلمة المرور غير صحيحة"
+                    passwordField.text?.clear()
+                }
+            }
+        }
+        dialog.show()
+    }
+
     private fun showPointOptions(point: SitePoint) {
+        requirePointsPassword { showPointOptionsAfterAuthorization(point) }
+    }
+
+    private fun showPointOptionsAfterAuthorization(point: SitePoint) {
         AlertDialog.Builder(this).setTitle(point.name)
             .setItems(arrayOf("تعديل النقطة", "حذف النقطة")) { _, which ->
                 if (which == 0) showPointEditor(point)
