@@ -7,6 +7,8 @@ import android.content.Intent
 import android.net.VpnService
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -29,6 +31,32 @@ class LocalDnsVpnService : VpnService() {
     }
 
     @Volatile private var running = false
+    @Volatile private var serviceActive = false
+    @Volatile private var desiredDomain: String = ""
+    @Volatile private var desiredIp: String = ""
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    private var restartInProgress = false
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!serviceActive) return
+            val descriptorValid = try { vpnInterface?.fileDescriptor?.valid() == true } catch (_: Exception) { false }
+            val workerAlive = worker?.isAlive == true
+            if (!restartInProgress && (!running || !workerAlive || !descriptorValid)) {
+                restartInProgress = true
+                recordDnsCount("watchdog_restarts")
+                val retry = Intent(this@LocalDnsVpnService, LocalDnsVpnService::class.java).apply {
+                    putExtra(EXTRA_DOMAIN, desiredDomain)
+                    putExtra(EXTRA_IP, desiredIp)
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(retry) else startService(retry)
+                } catch (_: Exception) {
+                    restartInProgress = false
+                }
+            }
+            watchdogHandler.postDelayed(this, 5000)
+        }
+    }
     private var vpnInterface: ParcelFileDescriptor? = null
     private var worker: Thread? = null
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -37,6 +65,8 @@ class LocalDnsVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            serviceActive = false
+            watchdogHandler.removeCallbacks(watchdog)
             stopTunnel()
             stopForeground(true)
             stopSelf()
@@ -53,6 +83,10 @@ class LocalDnsVpnService : VpnService() {
 
         mappedDomain = domain.trimEnd('.')
         mappedIp = ipBytes
+        desiredDomain = mappedDomain
+        desiredIp = ip
+        serviceActive = true
+        restartInProgress = false
         // Keep diagnostics across service restarts so intermittent failures remain observable.
         startForeground(NOTIFICATION_ID, createNotification())
 
@@ -74,7 +108,8 @@ class LocalDnsVpnService : VpnService() {
 
         if (established == null) {
             sendReady(false)
-            stopSelf(startId)
+            watchdogHandler.removeCallbacks(watchdog)
+            watchdogHandler.postDelayed(watchdog, 5000)
             return START_NOT_STICKY
         }
 
@@ -88,10 +123,13 @@ class LocalDnsVpnService : VpnService() {
         } catch (_: Exception) { }
 
         running = true
-        worker = Thread({ processDnsPackets(established) }, "TDSR-DNS-Worker").apply {
+        val packetWorker = Thread({ processDnsPackets(established) }, "TDSR-DNS-Worker").apply {
             isDaemon = true
-            start()
         }
+        worker = packetWorker
+        packetWorker.start()
+        watchdogHandler.removeCallbacks(watchdog)
+        watchdogHandler.postDelayed(watchdog, 5000)
         return START_NOT_STICKY
     }
 
@@ -146,7 +184,8 @@ class LocalDnsVpnService : VpnService() {
                 vpnInterface = null
                 try { multicastLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
                 multicastLock = null
-                stopSelf()
+                // Keep the foreground service alive; the watchdog recreates the VPN tunnel.
+                watchdogHandler.postDelayed(watchdog, 1500)
             }
         }
     }
@@ -394,6 +433,8 @@ class LocalDnsVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        serviceActive = false
+        watchdogHandler.removeCallbacks(watchdog)
         stopTunnel()
         stopForeground(true)
         stopSelf()
@@ -401,6 +442,8 @@ class LocalDnsVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        serviceActive = false
+        watchdogHandler.removeCallbacks(watchdog)
         stopTunnel()
         stopForeground(true)
         super.onDestroy()
