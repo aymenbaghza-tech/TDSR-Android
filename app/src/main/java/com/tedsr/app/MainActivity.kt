@@ -56,12 +56,14 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingDownload: DownloadInfo? = null
 
+    private var websiteShown = false
     private val vpnReadyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.getBooleanExtra("success", false) == true) {
                 activePoint?.let { showWebsite(it) }
             } else {
-                Toast.makeText(this@MainActivity, "تعذر إنشاء الاتصال المحلي. حاول مرة أخرى.", Toast.LENGTH_LONG).show()
+                websiteShown = false
+                Toast.makeText(this@MainActivity, "تعذر تجهيز اتصال DNS المحلي. تحقق من اتصال الهاتف بالشبكة ثم أعد المحاولة.", Toast.LENGTH_LONG).show()
                 showPointsScreen()
             }
         }
@@ -267,6 +269,7 @@ class MainActivity : AppCompatActivity() {
             value.split(".").all { it.isNotBlank() && it.length <= 63 }
 
     private fun requestLocalConnection(point: SitePoint) {
+        websiteShown = false
         activePoint = point
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) vpnConsentLauncher.launch(prepareIntent) else startLocalDns(point)
@@ -286,9 +289,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun showWebsite(point: SitePoint) {
         activePoint = point
+        websiteShown = true
         buildWebsiteScreen()
         configureWebView()
-        webView.loadUrl(point.url)
+        // Give Android a short settling interval after the DNS worker confirms readiness.
+        webView.postDelayed({ if (websiteShown && !isFinishing) webView.loadUrl(point.url) }, 250)
     }
 
     private fun buildWebsiteScreen() {
@@ -515,6 +520,14 @@ class MainActivity : AppCompatActivity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else showPointsScreen()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Revalidate/restart the local DNS service whenever the user returns to the site.
+        if (websiteShown && activePoint != null) {
+            activePoint?.let { startLocalDns(it) }
+        }
     }
 
     override fun onDestroy() {
