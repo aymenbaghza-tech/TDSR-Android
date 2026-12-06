@@ -6,6 +6,8 @@ on:
   push:
     branches:
       - main
+      - fix/local-mdns-resolution
+      - fix/vpn-lifecycle-stability
 
 jobs:
   build:

@@ -56,12 +56,18 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingDownload: DownloadInfo? = null
 
+    private var websiteShown = false
     private val vpnReadyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.getBooleanExtra("success", false) == true) {
-                activePoint?.let { showWebsite(it) }
+                val point = activePoint
+                if (point != null) {
+                    if (websiteShown && ::webView.isInitialized) webView.reload()
+                    else showWebsite(point)
+                }
             } else {
-                Toast.makeText(this@MainActivity, "تعذر إنشاء الاتصال المحلي. حاول مرة أخرى.", Toast.LENGTH_LONG).show()
+                websiteShown = false
+                Toast.makeText(this@MainActivity, "تعذر تجهيز اتصال DNS المحلي. تحقق من اتصال الهاتف بالشبكة ثم أعد المحاولة.", Toast.LENGTH_LONG).show()
                 showPointsScreen()
             }
         }
@@ -267,6 +273,7 @@ class MainActivity : AppCompatActivity() {
             value.split(".").all { it.isNotBlank() && it.length <= 63 }
 
     private fun requestLocalConnection(point: SitePoint) {
+        websiteShown = false
         activePoint = point
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) vpnConsentLauncher.launch(prepareIntent) else startLocalDns(point)
@@ -286,9 +293,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun showWebsite(point: SitePoint) {
         activePoint = point
+        websiteShown = true
         buildWebsiteScreen()
         configureWebView()
-        webView.loadUrl(point.url)
+        // Give Android a short settling interval after the DNS worker confirms readiness.
+        webView.postDelayed({ if (websiteShown && !isFinishing) webView.loadUrl(point.url) }, 250)
     }
 
     private fun buildWebsiteScreen() {
@@ -338,6 +347,7 @@ class MainActivity : AppCompatActivity() {
             sideMenu.addView(item, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(9) })
         }
         addMenuItem("نقاط الاتصال") {
+            websiteShown = false
             webView.stopLoading()
             showPointsScreen()
         }
@@ -409,13 +419,13 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
                 if (errorCode == WebViewClient.ERROR_HOST_LOOKUP) {
-                    showLoadError("تعذر العثور على النطاق tedsr.local. لم يصل استعلام mDNS إلى خدمة الاتصال داخل التطبيق أو لم تتم إعادته بشكل صحيح.")
+                    showLoadError("تعذر الوصول إلى اسم الموقع. افحص إحصاءات DNS وmDNS أدناه ثم تحقق من اتصال الهاتف بالشبكة.")
                 } else showLoadError()
             }
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request == null || request.isForMainFrame) {
                     if (error?.errorCode == WebViewClient.ERROR_HOST_LOOKUP) {
-                        showLoadError("تعذر العثور على النطاق tedsr.local. تحقق من اتصال الهاتف بشبكة الخادم ومن خدمة mDNS.")
+                        showLoadError("تعذر الوصول إلى اسم الموقع. افحص إحصاءات DNS وmDNS أدناه ثم تحقق من اتصال الهاتف بالشبكة.")
                     } else showLoadError()
                 }
             }
@@ -462,7 +472,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLoadError(message: String = "تعذر تحميل الموقع. تحقق من اتصال الهاتف بشبكة الخادم ثم اضغط تحديث.") {
         val dns = getSharedPreferences("dns_diagnostics", MODE_PRIVATE)
-        val details = "تشخيص DNS: UDP=${dns.getInt("udp53", 0)}، TCP=${dns.getInt("tcp53", 0)}، مطابق=${dns.getInt("matched", 0)}، ردود=${dns.getInt("responses", 0)}، آخر اسم=${dns.getString("last_query", "لم يصل استعلام")}"
+        val details = "تشخيص DNS: UDP/53=${dns.getInt("udp53", 0)}، TCP/53=${dns.getInt("tcp53", 0)}، مطابق=${dns.getInt("matched", 0)}، ردود=${dns.getInt("responses", 0)}\\nتشخيص mDNS: UDP/5353=${dns.getInt("mdns_queries", 0)}، مطابق=${dns.getInt("mdns_matched", 0)}، ردود=${dns.getInt("mdns_responses", 0)}، آخر اسم=${dns.getString("last_mdns_query", "لم يصل استعلام mDNS")}\\nآخر استعلام DNS عادي=${dns.getString("last_query", "لم يصل استعلام")}"
         runOnUiThread {
             progressBar.visibility = View.GONE
             statusText.text = "$message\n\n$details"
@@ -514,7 +524,18 @@ class MainActivity : AppCompatActivity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else showPointsScreen()
+        if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else {
+            websiteShown = false
+            showPointsScreen()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Revalidate/restart the local DNS service whenever the user returns to the site.
+        if (websiteShown && activePoint != null) {
+            activePoint?.let { startLocalDns(it) }
+        }
     }
 
     override fun onDestroy() {
